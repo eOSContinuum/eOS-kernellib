@@ -19,7 +19,7 @@ the labeled https port. That stack runs in interpreted LPC, so the number
 is the honest cost of native termination on this machine -- the figure the
 retired-reverse-proxy posture stands or falls on.
 
-Three standalone shapes skip the growth/snapshot phases; giving any of
+Four standalone shapes skip the growth/snapshot phases; giving any of
 their flags runs only the requested shapes. Two measure the platform
 under parallel clients instead of the sequential loop, booting
 clean-slate instances with the http-app deployed:
@@ -53,6 +53,36 @@ connection object without reaching a daemon:
                   beside a same-boot GET /inventory/health figure
                   (the same machinery under the zero-work shape).
 
+The fourth standalone shape measures occupancy rather than time:
+
+    --capacity    reads object-table and connection-slot occupancy
+                  through status() on the admin console, against the
+                  three different things called a ceiling: IN USE (what
+                  the workload consumes now), CONFIGURED (what the .dgd
+                  allocates; a one-way ratchet across a restore), and
+                  COMPILE-TIME (what the stock driver permits at all:
+                  65535 objects and swap sectors from UINDEX_MAX, 255
+                  connections from EINDEX_MAX). Conflating the second
+                  with the third is the error it exists to prevent.
+                  Against the bundled composite-app (WWW + Inventory,
+                  needs LPC_EXT_CRYPTO) it first mints principals and
+                  drives authenticated writes in batches, reporting the
+                  object slots each costs per batch so a linear cost and
+                  a one-time allocation read differently. Against
+                  --app-dir it measures the floor and the connection
+                  phase only. The connection phase HOLDS sockets open,
+                  each sending a partial request line so the server waits
+                  for the rest, rather than driving load: the servers
+                  release a slot when a response completes, so a fast
+                  route recycles slots faster than a console probe
+                  samples and a driven peak is sampling luck. Each held
+                  step is read once the users count stops moving -- two
+                  consecutive equal samples, not a fixed sleep, because
+                  the kernel completes TCP handshakes before the driver's
+                  accept loop takes a slot for each, and probing straight
+                  after opening reports the accept ramp, which reads
+                  exactly like the server refusing connections.
+
 Both parallel shapes budget their TOTAL request count per boot, and
 --concurrent boots a fresh instance per client count. The budget is a
 regression detector, not a workaround: the example servers release each
@@ -82,6 +112,10 @@ Usage:
         scripts/measure-baseline.py --state-workload 200
     DGD_BIN=/path/to/dgd scripts/measure-baseline.py --app-dir ../my-app
                                                     [--app-route /orders]
+    LPC_EXT_CRYPTO=/path/to/crypto DGD_BIN=/path/to/dgd \
+        scripts/measure-baseline.py --capacity [--connections 8,32,250]
+    DGD_BIN=/path/to/dgd scripts/measure-baseline.py --capacity \
+                                                    --app-dir ../my-app
 
   --sizes     cumulative `code` growth calls per step (each call parks
               about 8 MB of integer arrays in the scratch object; the
@@ -106,6 +140,17 @@ Usage:
   --state-workload  sequential authenticated POST /inventory/items
                     writes for the state-touching figure (needs
                     LPC_EXT_CRYPTO, like --tls)
+  --capacity      run the occupancy shape (needs LPC_EXT_CRYPTO unless
+                  --app-dir names the target)
+  --connections   comma-separated counts of sockets to hold open at once
+                  for --capacity (default 8,32,64,128,250; a count at or
+                  past the configured users cap is skipped, since the
+                  console holds one slot)
+  --principals, --principal-batch  principals --capacity mints against
+                  the composite-app, and the batch size its per-principal
+                  cost is reported at (default 20 in batches of 5)
+  --records, --record-batch  authenticated inventory writes --capacity
+                  drives, and the batch size (default 100 in batches of 25)
   --app-dir       deploy this directory as the measured application
                   instead of the bundled http-app
   --app-mount     src/usr mount name for --app-dir (default WWW; see
@@ -118,7 +163,8 @@ Usage:
                   the generated config
 
 Application targets. --app-dir measures an application other than the
-bundled one, across the default and --concurrent shapes. Three limits
+bundled one, across the default, --concurrent, and --capacity shapes.
+Three limits
 shape what it can answer:
 
   * The mount defaults to WWW and an HTTP application answers on no
@@ -131,7 +177,8 @@ shape what it can answer:
   * The load is unauthenticated GETs. A workload behind a bearer token
     or shaped by a request body needs a driver of its own; the
     --state-workload shape is what an authenticated path looks like
-    here, and it is bundled-only.
+    here, and it is bundled-only, as are --capacity's principal and
+    record phases.
   * --tls, --headline, and --state-workload refuse --app-dir. Each
     measures fixed platform machinery against its own example rather
     than the application under test.
@@ -207,6 +254,13 @@ USER_BUDGET = 220		# per-boot request bound: a slot-release
 				# keeps that failure loud, with margin for
 				# warm-up, status reads, and the console
 WARM_REQUESTS = 4		# warm-up requests (each spends a slot)
+# The compile-time ceilings --capacity reports beside the configured ones,
+# from the stock driver's index widths: UINDEX_MAX bounds the object and
+# swap-sector tables, EINDEX_MAX the connection table. A driver rebuilt
+# with wider types (docs/building.md) raises the first; status() does not
+# expose either, so the report names them as the stock build's.
+UINDEX_MAX = 65535
+EINDEX_MAX = 255
 
 _dv_spec = importlib.util.spec_from_file_location(
     "drive_verbs", os.path.join(os.path.dirname(__file__), "drive-verbs.py"))
@@ -233,12 +287,16 @@ class Target:
     --app-* flags instead of measuring the bundled example."""
 
     def __init__(self, label, sources, module=None, health_path="/health",
-                 route_path=None):
+                 route_path=None, post_deploy=None):
         self.label = label
         self.sources = sources		# [(source dir, src/usr mount), ...]
         self.module = module
         self.health_path = health_path
         self.route_path = route_path or health_path
+        # A bundled target can need its copied tree adjusted before boot
+        # (the composite example's self-exiting test driver); an
+        # adopter's --app-dir is deployed as given.
+        self.post_deploy = post_deploy
 
     @property
     def mounts(self):
@@ -264,9 +322,31 @@ class Target:
             dst = os.path.join(root, "src/usr", mount)
             shutil.rmtree(dst, ignore_errors=True)
             shutil.copytree(os.path.join(root, src), dst)
+        if self.post_deploy:
+            self.post_deploy(root)
 
 
 BUNDLED_HTTP = Target("http-app", [("examples/http-app", "WWW")])
+
+
+def strip_composite_test_driver(root):
+    """Remove the composite example's self-exiting boot-time test driver
+    from the deployed Inventory domain, so the instance stays up for the
+    measured window (the interactive shape demo-composite.sh uses)."""
+    os.remove(os.path.join(root, "src/usr/Inventory/sys/test.c"))
+    initd = os.path.join(root, "src/usr/Inventory/initd.c")
+    with open(initd) as f:
+        lines = [ln for ln in f
+                 if 'compile_object("sys/test")' not in ln]
+    with open(initd, "w") as f:
+        f.writelines(lines)
+
+
+COMPOSITE = Target("composite-app",
+                   [("examples/composite-app/WWW", "WWW"),
+                    ("examples/composite-app/Inventory", "Inventory")],
+                   health_path="/inventory/health",
+                   post_deploy=strip_composite_test_driver)
 
 
 def clean_slate(root, target=BUNDLED_HTTP):
@@ -277,7 +357,9 @@ def clean_slate(root, target=BUNDLED_HTTP):
               "measure-boot2.log", "measure.dgd", "measure-transcript.log",
               "measure-concurrent-boot.log", "measure-headline-boot.log",
               "measure-headline-transcript.log", "measure-state.dgd",
-              "measure-state-boot.log", "measure-state-transcript.log"):
+              "measure-state-boot.log", "measure-state-transcript.log",
+              "measure-capacity.dgd", "measure-capacity-boot.log",
+              "measure-capacity-transcript.log"):
         try:
             os.remove(os.path.join(root, "state", f))
         except FileNotFoundError:
@@ -467,13 +549,7 @@ def deploy_composite(root):
                       ignore_errors=True)
         shutil.copytree(os.path.join(root, "examples/composite-app", mount),
                         os.path.join(root, "src/usr", mount))
-    os.remove(os.path.join(root, "src/usr/Inventory/sys/test.c"))
-    initd = os.path.join(root, "src/usr/Inventory/initd.c")
-    with open(initd) as f:
-        lines = [ln for ln in f
-                 if 'compile_object("sys/test")' not in ln]
-    with open(initd, "w") as f:
-        f.writelines(lines)
+    strip_composite_test_driver(root)
 
 
 def mint_principal(sess):
@@ -597,6 +673,245 @@ def measure_state_workload(dgd, root, n):
         time.sleep(1.0)
         sess.close()
     finally:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        boot_log.close()
+
+
+CAPACITY_PROBE = ("code ({ status()[ST_NOBJECTS], status()[ST_OTABSIZE],"
+                  " status()[ST_NUSERS], status()[ST_UTABSIZE] })")
+SWAP_PROBE = ("code ({ status()[ST_SWAPUSED], status()[ST_SWAPSIZE],"
+              " status()[ST_NCOSHORT] + status()[ST_NCOLONG],"
+              " status()[ST_COTABSIZE] })")
+FOUR_INTS_RE = r"\(\{ (\d+), (\d+), (\d+), (\d+) \}\)"
+SETTLE_DEADLINE = 20.0		# seconds a held step may take to stop moving
+# Sockets opened per burst before waiting for the driver to accept them.
+# The driver listens with a backlog of 64 (Connection::listen in its
+# host/unix/connect.cpp), so a burst past that overflows the queue and the
+# host resets the excess connects -- observed as a 128-to-250 step stopping
+# short at a different count each run. Half the backlog leaves margin.
+HOLD_WAVE = 32
+
+
+class Occupancy:
+    """One status() sample: object-table and connection-table use against
+    the configured sizes, with the object figure also read against the
+    stock compile-time ceiling."""
+
+    def __init__(self, objects, otab, users, utab):
+        self.objects = objects
+        self.otab = otab
+        self.users = users
+        self.utab = utab
+
+    def __str__(self):
+        return ("objects=%d/%d (%.1f%% of config, %.1f%% of the %d"
+                " compile-time ceiling), users=%d/%d"
+                % (self.objects, self.otab, 100.0 * self.objects / self.otab,
+                   100.0 * self.objects / UINDEX_MAX, UINDEX_MAX,
+                   self.users, self.utab))
+
+
+def four_ints(sess, probe, what):
+    sess.send_line(probe)
+    text = sess.read_until([FOUR_INTS_RE], timeout=20.0)
+    m = re.search(FOUR_INTS_RE, text)
+    if not m:
+        raise SystemExit("%s probe failed: %s" % (what, text.strip()[-300:]))
+    return [int(g) for g in m.groups()]
+
+
+def occupancy(sess):
+    return Occupancy(*four_ints(sess, CAPACITY_PROBE, "capacity"))
+
+
+def report_occupancy(label, sample, base=None, units=0, unit_name=""):
+    line = "  [%-22s] %s" % (label, sample)
+    if base is not None and units:
+        line += "\n%28s +%d objects over the floor, %.2f per %s" % (
+            "", sample.objects - base.objects,
+            (sample.objects - base.objects) / float(units), unit_name)
+    print(line)
+
+
+def hold_connections(n, socks, path):
+    """Open n more sockets on the HTTP port and keep them, appending to
+    socks. Each sends a request line with no terminating blank line, so
+    the server holds the connection awaiting the rest of the request
+    instead of answering and releasing the slot. Stops at the first
+    connection that fails and returns its error (None when all n opened),
+    so the caller reports the shortfall and its cause rather than a
+    smaller count that reads as a measurement."""
+    for _ in range(n):
+        try:
+            s = socket.create_connection((HOST, HTTP_PORT), timeout=5)
+        except OSError as e:
+            return "connect: %s" % e
+        try:
+            s.sendall(("GET %s HTTP/1.1\r\n" % path).encode("ascii"))
+        except OSError as e:
+            s.close()
+            return "send: %s" % e
+        socks.append(s)
+    return None
+
+
+def settle(sess):
+    """Probe until the users count stops moving: two consecutive equal
+    samples, the marker, rather than a fixed sleep that could be too short
+    on a slower machine. Returns (sample, probes taken, settled). An
+    unsettled step is reported as such rather than as a measurement --
+    the accept ramp it would otherwise print looks like a refusal."""
+    start = time.monotonic()
+    prev = occupancy(sess)
+    probes = 1
+    while time.monotonic() - start < SETTLE_DEADLINE:
+        time.sleep(0.25)
+        cur = occupancy(sess)
+        probes += 1
+        if cur.users == prev.users:
+            return cur, probes, True
+        prev = cur
+    return prev, probes, False
+
+
+def measure_capacity(dgd, root, target, module, args):
+    """Boot the target and read occupancy against the three ceilings:
+    the floor, then (bundled composite-app only) the marginal object cost
+    per authenticated principal and per stored record in batches, then
+    connection slots with sockets held open, then the release. Every
+    number is one run of one workload shape on this machine."""
+    bundled = target is COMPOSITE
+    conn_steps = [int(x) for x in args.connections.split(",")]
+    print("== capacity: clean slate, %s deployed as %s =="
+          % (target.label, "+".join(target.mounts)))
+    clean_slate(root, target)
+    config = write_config(root, "measure-capacity.dgd", module=module)
+
+    boot_log = open(os.path.join(root, "state/measure-capacity-boot.log"),
+                    "w")
+    proc = subprocess.Popen([dgd, config], stdout=boot_log, stderr=boot_log,
+                            cwd=root)
+    socks = []
+    try:
+        t_boot = wait_port(TELNET_PORT, proc)
+        print("cold boot to console-ready: %.2fs" % t_boot)
+        warm_http(proc, target.health_url)
+
+        sess = drive_verbs.Session(
+            HOST, TELNET_PORT,
+            os.path.join(root, "state/measure-capacity-transcript.log"))
+        drive_verbs.login(sess, "admin", "drive-verbs")
+
+        print("\n-- floor: platform plus the deployed application --")
+        floor = occupancy(sess)
+        report_occupancy("floor", floor)
+        used, size, callouts, cotab = four_ints(sess, SWAP_PROBE, "swap")
+        print("  [%-22s] swap=%d/%d sectors (%.1f%% of the %d compile-time"
+              " ceiling), call_outs=%d/%d"
+              % ("floor", used, size, 100.0 * used / UINDEX_MAX, UINDEX_MAX,
+                 callouts, cotab))
+        before_conn = floor
+
+        if bundled:
+            print("\n-- marginal cost per authenticated principal --")
+            principals = []
+            while len(principals) < args.principals:
+                batch = min(args.principal_batch,
+                            args.principals - len(principals))
+                for _ in range(batch):
+                    principals.append(mint_principal(sess))
+                report_occupancy("%d principals" % len(principals),
+                                 occupancy(sess), floor, len(principals),
+                                 "principal")
+            after_principals = occupancy(sess)
+
+            print("\n-- marginal cost per stored record --")
+            token = principals[0][1]
+            if not inventory_write(token, "warm-up", 1):
+                raise SystemExit("warm-up write refused; read the"
+                                 " transcript")
+            written = 0
+            while written < args.records:
+                batch = min(args.record_batch, args.records - written)
+                for i in range(batch):
+                    if not inventory_write(token, "item-%d" % (written + i),
+                                           1):
+                        raise SystemExit("write refused at record %d"
+                                         % (written + i))
+                written += batch
+                report_occupancy("%d records" % written, occupancy(sess),
+                                 after_principals, written, "record")
+            before_conn = occupancy(sess)
+
+        print("\n-- connection slots: sockets held open simultaneously --")
+        unsettled = 0
+        short = 0
+        for step in conn_steps:
+            label = "%d connections" % step
+            if step >= before_conn.utab:
+                print("  [%-22s] skipped: at or past the configured cap of"
+                      " %d (the console holds one slot)"
+                      % (label, before_conn.utab))
+                continue
+            err = None
+            while len(socks) < step and not err:
+                err = hold_connections(min(HOLD_WAVE, step - len(socks)),
+                                       socks, target.health_path)
+                settle(sess)		# let the accept loop drain the queue
+            if err:
+                short += 1
+                print("  [%-22s] SHORT: opened %d of %d sockets; the next"
+                      " one failed with %s" % (label, len(socks), step, err))
+            sample, probes, settled = settle(sess)
+            accepted = sample.users - 1		# the console's own slot
+            print("  [%-22s] users=%d/%d in use with %d sockets held"
+                  " (console holds one of them); objects=%d, +%d over the"
+                  " pre-connection floor, %.2f objects per accepted"
+                  " connection; %s after %d probes"
+                  % (label, sample.users, sample.utab, len(socks),
+                     sample.objects, sample.objects - before_conn.objects,
+                     (sample.objects - before_conn.objects) / float(accepted)
+                     if accepted > 0 else 0.0,
+                     "settled" if settled else "NOT SETTLED", probes))
+            if not settled:
+                unsettled += 1
+        for s in socks:
+            s.close()
+        socks = []
+        time.sleep(2.0)
+        report_occupancy("after release", occupancy(sess))
+
+        print("\n-- summary against the three ceilings --")
+        print("  objects in use at the floor:        %d" % floor.objects)
+        if bundled:
+            print("  objects after %d principals + %d records: %d"
+                  % (args.principals, args.records, before_conn.objects))
+        print("  configured object table:            %d" % floor.otab)
+        print("  compile-time object ceiling:        %d (stock build)"
+              % UINDEX_MAX)
+        print("  configured connection table:        %d" % floor.utab)
+        print("  compile-time connection ceiling:    %d (stock build)"
+              % EINDEX_MAX)
+
+        sess.send_line("shutdown")
+        time.sleep(1.0)
+        sess.close()
+        if unsettled or short:
+            raise SystemExit("%d connection step(s) did not settle within"
+                             " %ds and %d could not open every socket; those"
+                             " figures are not the occupancy their step"
+                             " names" % (unsettled, SETTLE_DEADLINE, short))
+    finally:
+        for s in socks:
+            try:
+                s.close()
+            except OSError:
+                pass
         if proc.poll() is None:
             proc.send_signal(signal.SIGINT)
         try:
@@ -994,10 +1309,19 @@ def build_target(args):
         return BUNDLED_HTTP
 
     if args.tls or args.headline or args.state_workload:
-        raise SystemExit("--app-dir drives the default and --concurrent"
-                         " shapes only; --tls, --headline, and"
+        raise SystemExit("--app-dir drives the default, --concurrent, and"
+                         " --capacity shapes only; --tls, --headline, and"
                          " --state-workload measure fixed platform"
                          " machinery against their own bundled examples")
+    for flag, value in (("--principals", args.principals),
+                        ("--principal-batch", args.principal_batch),
+                        ("--records", args.records),
+                        ("--record-batch", args.record_batch)):
+        if value is not None:
+            raise SystemExit("%s drives the composite-app's authenticated"
+                             " write path and has no effect with --app-dir,"
+                             " which --capacity measures for its floor and"
+                             " connections only" % flag)
 
     src = os.path.abspath(os.path.expanduser(args.app_dir))
     if not os.path.isdir(src):
@@ -1050,6 +1374,24 @@ def main():
                     help="drive N sequential authenticated inventory"
                          " writes against the composite-app (needs"
                          " LPC_EXT_CRYPTO); runs this shape only")
+    ap.add_argument("--capacity", action="store_true",
+                    help="measure object-table and connection-slot"
+                         " occupancy against the configured and"
+                         " compile-time ceilings; runs this shape only"
+                         " (needs LPC_EXT_CRYPTO unless --app-dir)")
+    ap.add_argument("--connections", default=None, metavar="N,N,...",
+                    help="sockets to hold open at once for --capacity"
+                         " (default 8,32,64,128,250)")
+    ap.add_argument("--principals", type=int, default=None, metavar="N",
+                    help="principals --capacity mints (default 20)")
+    ap.add_argument("--principal-batch", type=int, default=None,
+                    metavar="N", help="per-principal cost reported every N"
+                                      " (default 5)")
+    ap.add_argument("--records", type=int, default=None, metavar="N",
+                    help="authenticated writes --capacity drives"
+                         " (default 100)")
+    ap.add_argument("--record-batch", type=int, default=None, metavar="N",
+                    help="per-record cost reported every N (default 25)")
     ap.add_argument("--app-dir", default=None, metavar="PATH",
                     help="deploy this directory as the measured"
                          " application instead of the bundled http-app;"
@@ -1069,14 +1411,41 @@ def main():
                          " to the generated config")
     args = ap.parse_args()
     steps = [int(x) for x in args.sizes.split(",")]
+    capacity_flags = (("--connections", args.connections),
+                      ("--principals", args.principals),
+                      ("--principal-batch", args.principal_batch),
+                      ("--records", args.records),
+                      ("--record-batch", args.record_batch))
+    if not args.capacity:
+        for flag, value in capacity_flags:
+            if value is not None:
+                raise SystemExit("%s has no effect without --capacity" % flag)
     target = build_target(args)
+    if args.capacity:
+        if args.connections is None:
+            args.connections = "8,32,64,128,250"
+        try:
+            counts = [int(x) for x in args.connections.split(",")]
+        except ValueError:
+            counts = []
+        if not counts or any(c < 1 for c in counts) or counts != sorted(counts):
+            raise SystemExit("--connections %r must be ascending positive"
+                             " counts, e.g. 8,32,250" % args.connections)
+        for name, default in (("principals", 20), ("principal_batch", 5),
+                              ("records", 100), ("record_batch", 25)):
+            if getattr(args, name) is None:
+                setattr(args, name, default)
+            elif getattr(args, name) < 1:
+                raise SystemExit("--%s must be at least 1"
+                                 % name.replace("_", "-"))
 
     dgd = os.environ.get("DGD_BIN") or shutil.which("dgd")
     if not dgd or not os.access(dgd, os.X_OK):
         raise SystemExit("set DGD_BIN=/path/to/dgd")
     root = os.getcwd()
 
-    if args.concurrent or args.headline or args.state_workload:
+    if args.concurrent or args.headline or args.state_workload \
+            or args.capacity:
         if args.concurrent:
             counts = [int(x) for x in args.concurrent.split(",")]
             measure_concurrent(dgd, root, counts, args.concurrent_requests,
@@ -1085,6 +1454,15 @@ def main():
             measure_headline(dgd, root)
         if args.state_workload:
             measure_state_workload(dgd, root, args.state_workload)
+        if args.capacity:
+            # The bundled capacity target is the composite-app, not the
+            # http-app the other shapes default to: its authenticated
+            # write path is the workload the published figures describe.
+            if target is BUNDLED_HTTP:
+                measure_capacity(dgd, root, COMPOSITE,
+                                 require_crypto("--capacity"), args)
+            else:
+                measure_capacity(dgd, root, target, target.module, args)
         print("== done; transcript and boot logs under state/ ==")
         return
 
