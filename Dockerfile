@@ -14,7 +14,7 @@ FROM debian:bookworm-slim
 # The kernel layer's floor is preprocess_file() (975e927f); the commit
 # below is the validated pin, further along the same master line
 # (docs/building.md). Full hash so the shallow fetch can pin it.
-ARG DGD_COMMIT=733ea01eeeb571721c35511cb7f51a7f9d32fb6c
+ARG DGD_COMMIT=84eaf481547c68dc647494297f16acf9df06000d
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates git make gcc g++ bison procps \
