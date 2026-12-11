@@ -21,7 +21,7 @@ The host driver reads its configuration from a `.dgd` file passed on the command
 | `swap_file`, `swap_size`, `swap_fragment`, `sector_size` | Swap parameters governing how the platform pages objects to disk |
 | `static_chunk`, `dynamic_chunk` | Memory allocator chunk sizes |
 | `dump_file` | Path the platform writes snapshots to |
-| `dump_interval` | Seconds the driver spreads the post-restore rebuild over -- NOT a snapshot schedule; the platform takes no automatic snapshots (`docs/persistence.md` The rebuild interval). 3600 is a reasonable default |
+| `dump_interval` | Seconds the driver spreads the rebuild over, after a restore and after every full snapshot -- NOT a snapshot schedule; the platform takes no automatic snapshots (`docs/persistence.md` The rebuild interval). 3600 is a reasonable default |
 | `hotboot` | Tuple of `({ binary, config, snapshot, snapshot.old })` enabling hot boot via `execv` (see `docs/architecture.md` boot sequence) |
 | `typechecking` | Strictness of compile-time type checks. Production deployments should set `2` (full) |
 | `users`, `editors`, `objects`, `call_outs`, `array_size` | Hard caps on platform-wide resource counts |
@@ -33,7 +33,7 @@ A minimal example is included at `example.dgd` in the repository root.
 
 Platform-wide caps live in the `.dgd` file: `users`, `editors`, `objects`, `call_outs`, `array_size`. These are hard ceilings. The platform refuses operations that would exceed them.
 
-Per-owner limits are managed by the resource daemon at `/kernel/sys/resource_daemon` (registered as `resource_daemon` in the driver). Each owner has a quota covering object count, call_out count, ticks consumed per call, and stack depth. The admin_console `quota` and `rsrc` verbs read and write these. Per-owner ticks are charged on the owner's account when their code runs. An owner that exhausts ticks gets a runtime error and rollback rather than a hung platform.
+Per-owner limits are managed by the resource daemon at `/kernel/sys/resource_daemon` (registered as `resource_daemon` in the driver). Each owner has a quota covering object count, call_out count, ticks consumed per call, and stack depth. The admin_console `quota` and `rsrc` verbs read and write these. Per-owner ticks are charged on the owner's account when their code runs. An owner that exhausts ticks gets a runtime error rather than a hung platform; the offending call's mutations roll back only inside an `atomic` function.
 
 The property-change dispatcher (`docs/dispatcher.md`) exposes a runtime-configurable cascade-depth bound via `MERRY->set_max_cascade_depth(int n)` (KERNEL-gated) and `MERRY->query_max_cascade_depth()` (public read-only). Default is `32`. The bound counts depth, not breadth: a flat batched write with many keys does not increment the counter. An observer-triggered chain of further writes does. Hitting the bound throws `merry: cascade depth N exceeded ...` and records `cascade-aborted` in the dispatcher's batch-status log.
 
@@ -45,7 +45,7 @@ The admin verb `cascade-depth [N]` (see `docs/admin-console.md` Dispatcher opera
 
 | `.dgd` field | `example.dgd` | Driver's compiled range (stock build) | Reading |
 |---|---|---|---|
-| `array_size` | 32767 | 1-32767 (`USHRT_MAX / 2`) | Already at the driver's ceiling: raising it needs a driver built with a wider array-size type, not a config edit |
+| `array_size` | 32767 | 1-32767 (`USHRT_MAX / 2`) | Already at the driver's ceiling, a literal in the driver's `src/config.cpp` field table with no `config.h` override: neither a config edit nor a wider-type rebuild raises it |
 | `users` | 255 | 0-255 (`EINDEX_MAX`, a one-byte count) | Already at the stock build's ceiling, for the same reason |
 | `editors` | 10 | 0-255 (`EINDEX_MAX`) | Demo-scale: real deployments have headroom to 255 with no rebuild |
 | `objects` | 10000 | 2-65535 (`UINDEX_MAX`) | Demo-scale: headroom to 65535 with no rebuild |
@@ -68,7 +68,7 @@ Ceilings that are not `.dgd` fields:
 
 | Ceiling | Value | Source |
 |---|---|---|
-| Host driver's core kfun set | Capped at 256, by the 1-byte kfun numbering | `docs/architecture.md` Host-driver extensions |
+| Host driver's kfun table | Capped at 1024 entries, core and extension kfuns together, by `KFTAB_SIZE` in the driver's `config.h` | `docs/architecture.md` Host-driver extensions |
 | Per-execution tick budget | 20,000,000 ticks, default | Set at boot in `src/kernel/sys/driver.c`. Raised or lowered per owner via `quota <owner> ticks <limit>` (Resource limits above) |
 | LPC `int` width | 32-bit signed | `docs/lpc-essentials.md` Types and values |
 | Application time horizon | Epoch seconds in a 32-bit signed int roll over 2038-01-19 03:14:07 UTC | `time()` (kfun), `Time`/`GMTime` (`docs/kernel-libraries.md` Time) |
@@ -97,7 +97,7 @@ call_outs       = 65534;    /* demo ships 10000; stock ceiling */
 swap_size       = 65535;    /* the sector-count cap: capacity scales through sector_size */
 sector_size     = 16384;    /* 65535 x 16 KiB = ~1 GiB pageable object storage */
 dump_file       = "../state/snapshot";   /* rotation writes <dump_file>.old beside it */
-dump_interval   = 3600;     /* post-restore rebuild spread; NOT a dump timer */
+dump_interval   = 3600;     /* rebuild spread after restore or full dump; NOT a dump timer */
 ```
 
 Raising `sector_size` takes effect at the next boot (the swap file is per-boot scratch, rebuilt empty each start), and a restore boot accepts the new value. `users` and `array_size` are already at stock ceilings; the rest have the headroom shown in the field table above.

@@ -14,9 +14,10 @@
  *   GET  /greet     -- return /usr/WWW/greeting->greet() as plain text.
  *   POST /compile   -- compile_object("/usr/WWW/greeting", body) using the
  *                      request body as new LPC source. The next /greet
- *                      dispatches to the new program; existing in-flight
- *                      calls finish on the old program (host-runtime
- *                      guarantee, see docs/runtime-primitives.md section 4).
+ *                      dispatches to the new program; the only calls in
+ *                      flight are the compiling request's own, which
+ *                      finish on the old program (one task runs at a
+ *                      time, see docs/runtime-primitives.md section 4).
  *   any other       -- 404 Not Found.
  */
 

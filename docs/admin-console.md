@@ -160,7 +160,7 @@ Cold shutdown (`shutdown`) leaves no snapshot of its own; the platform restarts 
 
 **Verbs**: `quota`, `rsrc`
 
-**Why**: every owner has a resource quota: object count, call_out count, ticks per call, stack depth. The resource daemon (`/kernel/sys/resource_daemon`) tracks usage and enforces the quota at every relevant kfun call. An owner that exhausts their tick budget gets a runtime error (which rolls back the offending atomic context, per runtime primitive §1).
+**Why**: every owner has a resource quota: object count, call_out count, ticks per call, stack depth. The resource daemon (`/kernel/sys/resource_daemon`) tracks usage and enforces the quota at every relevant kfun call. An owner that exhausts their tick budget gets a runtime error (which rolls back the offending call's mutations only when it runs inside an `atomic` function, per runtime primitive §1).
 
 **How**:
 

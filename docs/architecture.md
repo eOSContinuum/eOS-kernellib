@@ -133,7 +133,7 @@ The host driver loads the snapshot file named by the config's `dump_file` and re
 
 The host driver writes a snapshot, replaces the running executable via `execv` (e.g., to pick up a new DGD binary or change a config value), reloads the snapshot, and continues serving the same persistent connections that were open before the replace. The connection file descriptors survive the `execv` via POSIX fd inheritance. The host runtime serializes per-connection state during hotboot and restores it on the receiving side. The kernel driver's `restored(int hotboot)` hook distinguishes hotboot-resume from statedump-resume so userd and initd can re-attach to the surviving connections. Hot boot enables platform-level deployment without disconnecting active sessions. Cold boot is the fallback when the snapshot is unrecoverable.
 
-Statedumps are deliberately triggered (operator verbs, the application dump surface, or a SIGTERM stop -- `docs/persistence.md` The statedump cycle; the config's `dump_interval` spreads the post-restore rebuild, scheduling nothing). Statedumps occur between timeslices, never inside an atomic operation. The runtime guarantees that the snapshot represents a consistent state-graph commit boundary.
+Statedumps are deliberately triggered (operator verbs, the application dump surface, or a SIGTERM stop -- `docs/persistence.md` The statedump cycle; the config's `dump_interval` spreads the rebuild that follows a restore or a full snapshot, scheduling nothing). Statedumps occur between timeslices, never inside an atomic operation. The runtime guarantees that the snapshot represents a consistent state-graph commit boundary.
 
 ### The boot, in source order
 
@@ -224,7 +224,7 @@ modules = ([
 ])
 ```
 
-The extension surface is intentionally separate from the host driver's own kfun set. The driver ships a small minimalist core (capped at 256 kfuns by the 1-byte kfun numbering) covering object lifecycle, compilation, atomicity, connections, and basic math / strings / arrays. Functionality that requires C-level access beyond that core (hardware-accelerated crypto, AOT compilation, native regex, system-database integration) is added at runtime via this mechanism rather than by growing the core.
+The extension surface is intentionally separate from the host driver's own kfun set. The driver ships a small minimalist core covering object lifecycle, compilation, atomicity, connections, and basic math / strings / arrays. Functionality that requires C-level access beyond that core (hardware-accelerated crypto, AOT compilation, native regex, system-database integration) is added at runtime via this mechanism rather than by growing the core. Core and extension kfuns share one kfun table, capped at 1024 entries by `KFTAB_SIZE` in the driver's `config.h`.
 
 The ecosystem provides extension bundles. The canonical one is [dworkin/lpc-ext], which includes modules such as an AOT-compiling JIT for performance, a regex kfun, a TLS-primitive kfun, and others. eOS-kernellib's runtime platform requires no extension and loads none. Deployments choose what to load based on their needs.
 
