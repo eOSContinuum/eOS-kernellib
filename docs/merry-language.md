@@ -93,7 +93,7 @@ The full sandbox list, grouped:
 - **Identity and originator** (5): `set_object_name`, `set_originator`, `query_originator`, `this_user`, `users`
 - **Other** (6): `block_input`, `call_touch`, `editor`, `query_editor`, `function_object`, `remove_call_out`
 
-The `call_out` kfun is **not** sandboxed (line 414: `/* SANDBOX(call_out) */`). Merry source may schedule deferred work via `call_out`, but the called function still runs under the sandbox.
+The `call_out` kfun is **not** sandboxed (`merrynode.c` line 551: `/* SANDBOX(call_out) */`). Merry source may schedule deferred work via `call_out`, but the called function still runs under the sandbox.
 
 The merrynode's own merryfuns escape sandbox shadowing using LPC's `::` operator: `::clone_object`, `::destruct_object`, `::new_object`, `::call_other` reach the kfun past the local shadow. The `Spawn` and `Duplicate` merryfuns use `::clone_object` to clone. `Slay` uses `::call_other` to invoke `suicide`. This is the standard escape idiom. Merry source has no `::` escape itself.
 

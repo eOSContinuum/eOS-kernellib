@@ -82,7 +82,7 @@ The "what doesn't persist" entries above are the platform's contract boundary: t
 - `dump_state(0)` (or `dump_state()`): **full snapshot**. Writes the entire image. The prior `dump_file` rotates to `<dump_file>.old`.
 - `dump_state(1)`: **incremental snapshot**. Writes changes since the prior full snapshot. The platform's recovery sequence restores the most-recent full snapshot, then applies the most-recent incremental on top.
 
-Every snapshot is deliberately triggered -- **the platform schedules none on its own** (verified live: a boot left idle across six `dump_interval` periods wrote nothing; the config field governs post-restore rebuild spreading, not a dump timer -- see The rebuild interval below). The trigger paths:
+Every snapshot is deliberately triggered -- **the platform schedules none on its own** (verified live: a boot left idle across six `dump_interval` periods wrote nothing; the config field governs how the rebuild after a restore or a full snapshot is spread, not a dump timer -- see The rebuild interval below). The trigger paths:
 
 1. **Operator**: the `snapshot` verb in `admin_console` (full dump, runtime keeps serving), or `reboot` (incremental dump, then shutdown). Useful before maintenance windows, before risky deploys, or when an externally-triggered consistent backup is needed.
 2. **Application**: `persist_helper->trigger_dump()` (The programmatic surface below), the capability-gated path an application uses to build its own cadence -- periodic dumps or milestone dumps.
@@ -94,7 +94,7 @@ Whichever path triggers it, the rotation moves `<dump_file>` → `<dump_file>.ol
 
 The cost of a snapshot is proportional to the in-memory image size. A multi-gigabyte image can take seconds to write. The runtime briefly blocks during the dump. Workloads that cannot tolerate a brief pause should plan their snapshot cadence against their peak-traffic schedule.
 
-**The rebuild interval.** What the `.dgd` configuration's `dump_interval` field actually governs: after a boot from a snapshot, the driver spreads the work of migrating objects out of the snapshot file into live state across roughly the configured interval, in chunks, instead of paying one large I/O spike at boot (`dgd/src/object.cpp`: `dinterval` is derived as ~19/20 of the field and drives the chunked post-restore copy). It schedules no snapshots. The field's name predates this platform and reads like a dump timer; sizing it trades post-restore I/O smoothing, not durability.
+**The rebuild interval.** What the `.dgd` configuration's `dump_interval` field actually governs: after a boot from a snapshot, and again after every full snapshot, the driver spreads the work of migrating objects out of the snapshot file into live state across roughly the configured interval, in chunks, instead of paying one large I/O spike at once (`dgd/src/object.cpp`: `dinterval` is derived as ~19/20 of the field and drives the chunked copy, which `Object::save` re-arms by sweeping the object table after each full snapshot). It schedules no snapshots. The field's name predates this platform and reads like a dump timer; sizing it trades I/O smoothing after restores and full snapshots, not durability.
 
 ## Snapshot restore: cold boot from snapshot
 
@@ -122,7 +122,7 @@ Prerequisites: the `.dgd` configuration carries a `hotboot` tuple naming the new
 hotboot = ({ "/path/to/new/dgd", "/path/to/new/config.dgd", "/path/to/dump_file", "/path/to/dump_file.old" });
 ```
 
-Trigger: `shutdown(1)` from the kernel driver (operator-facing: the `hotboot` verb on the System login console. See `docs/admin-console.md`).
+Trigger: `dump_state(1)` followed by `shutdown(1)` in the same task (operator-facing: the `hotboot` verb on the System login console. See `docs/admin-console.md`).
 
 Sequence:
 
@@ -138,6 +138,7 @@ The `restored(int hotboot)` hook distinguishes hotboot-resume (`hotboot = 1`) fr
 Failure modes:
 
 - `hotboot` tuple absent: `shutdown(1)` raises "Hotbooting is disabled".
+- No `dump_state` call earlier in the same task: `shutdown(1)` raises "Hotbooting without snapshot".
 - New binary or config path invalid: `execv` fails. Platform exits without restore. Operator falls back to cold restart.
 - Snapshot incompatible with the new binary (different `auto_object`, different `driver_object`, missing modules): restore fails. Platform exits.
 

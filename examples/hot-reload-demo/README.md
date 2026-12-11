@@ -62,7 +62,7 @@ DGD_BIN=/path/to/dgd/bin/dgd scripts/run-example.sh hot-reload-demo
 
 ## Limits the demonstration does not cover
 
-- **In-flight calls during recompile.** The host-runtime guarantee is that calls already dispatched against the old master finish on the old program; only subsequent dispatches see the new program. A sequential `curl` smoke does not exercise this — the cold-boot GET finishes before the POST arrives, and the second GET starts after the recompile commits. Verifying the in-flight-finishes-with-old half requires a concurrent-request probe (out of scope for this example).
+- **In-flight calls during recompile.** Calls already dispatched against the old master finish on the old program; only subsequent dispatches see the new program. One task runs at a time, so the only calls in flight during a recompile are the recompiling task's own frames, and no concurrent request can be mid-call on the old master. Neither the `curl` smoke nor the headless driver reads the old program from inside the recompiling task; both assert the next dispatch.
 - **Library cascade.** Recompiling `greeting.c` updates the `greeting` master only. If `greeting` inherited a parent library, the parent's children are not recompiled by this mechanism. See `docs/code-lifecycle.md` "Library upgrade: recompile cascade through dependents" for the platform's surface.
 - **Behavior under host-driver extensions.** A driver extension that maintains a compiled-code cache must invalidate or re-key per `compile_object`; if it does not, the next dispatch may run stale native code. Empirically unverified for any specific extension. See `docs/runtime-primitives.md` §4 Open.
 

@@ -53,7 +53,7 @@ We will close the following as out of scope:
 
 - Issues affecting only abandoned forks or third-party derivatives.
 - Theoretical issues without a demonstrated path to impact.
-- Vulnerability reports against an unsupported runtime configuration (e.g., DGD versions older than the [README's Tested-against baseline](README.md#quickstart)) where the fix would be a configuration change in the reporter's deployment.
+- Vulnerability reports against an unsupported runtime configuration (e.g., DGD drivers older than the `975e927f` floor stated in the [README's Tested-against paragraph](README.md#quickstart)) where the fix would be a configuration change in the reporter's deployment.
 
 ## Acknowledgement
 
