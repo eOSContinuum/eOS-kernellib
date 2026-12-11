@@ -13,7 +13,7 @@ Everything on the platform is ultimately LPC: a Merry script compiles to a wrapp
 - **It belongs to an object, not to the code base.** A script lives in the object's own property table (`merry:<mode>:<signal>`), travels with the object through statedump and restore, and is inherited by every descendant through the UrHierarchy ancestry walk. Behavior that varies per-object or per-subtree (a reaction here, a policy there) is property data, and Merry is the platform's format for behavior-as-data.
 - **It reacts to state change.** The property-change dispatcher's observer surface *is* Merry: `register_observer` compiles Merry source and binds it under `merry:on:<path>:<timing>` (`docs/signal-applications.md`, `docs/observers.md`). Reacting to a write is the canonical script-shaped job.
 - **It changes at runtime without compile access.** A script is installed by writing a property (from the console, from other code, from an operator session) with no file under `src/`, no recompile, no deploy step. Behavior that operators or the application's own users author lands here.
-- **It must not be trusted with the platform.** The sandbox denies the escape- and effect-shaped kfuns (object lifecycle, filesystem, networking) with a 51-entry deny set, plus a separate shadow that refuses `call_other` on objects, both enforced at evaluation (`docs/merry-language.md` The sandbox surface). A script author can compute over the arguments and the bound object's state, call whitelisted merryfuns, and schedule timers. Nothing else. That containment is the point: script-shaped behavior is the platform's surface for code whose author does not hold tier authority.
+- **It must not be trusted with the platform.** The sandbox denies the escape- and effect-shaped kfuns (object lifecycle, filesystem, networking) with a 53-entry deny set, plus a separate shadow that refuses `call_other` on objects, both enforced at evaluation (`docs/merry-language.md` The sandbox surface). A script author can compute over the arguments and the bound object's state, call whitelisted merryfuns, and schedule timers. Nothing else. That containment is the point: script-shaped behavior is the platform's surface for code whose author does not hold tier authority.
 
 **Write plain LPC when the behavior is structure-shaped:**
 
@@ -108,7 +108,7 @@ Placement is not permanent. A pattern proven at the application tier is promoted
 
 - [application-authoring.md](application-authoring.md), the mechanics of each shape: domain layout, the initd, owner and access, tick budgets, `call_touch` upgrades.
 - [merry-applications.md](merry-applications.md), the script-bearing-object contract, the storage convention, the invocation surface, and what the sandbox forbids.
-- [merry-language.md](merry-language.md), Merry-the-language: dialect restrictions, the four extensions, the full 51-entry sandbox surface.
+- [merry-language.md](merry-language.md), Merry-the-language: dialect restrictions, the four extensions, the full 53-entry sandbox surface.
 - [capability.md](capability.md), the authority choke-point, the tier-split access path, and the capability model's limitations.
 - [architecture.md](architecture.md), the capability tiers and path conventions this document's placement rules build on.
 - [runtime-platform-roadmap.md](runtime-platform-roadmap.md), the trigger discipline governing promotion from application tier to platform surface.

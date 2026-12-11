@@ -7,7 +7,7 @@ A minimal Merry application that runs on top of eOS-kernellib. Demonstrates the 
 - A `MerryApp:Thing` clonable inherits `/lib/util/properties` (storage for `merry:<mode>:<signal>` keys), `/lib/util/ur` (ur-parent + ur-child tracking), `/lib/util/named` (logical-name registration via Index), and `/lib/util/delayed` (the `delayed_call` / `perform_delayed_call` pair so Merry's `$delay()` continuation can schedule against it).
 - The boot-time test driver builds a 2-generation Hierarchy: a parent clone and a child clone whose ur-parent is the parent. A Merry script returning a literal string is bound to the parent under `merry:lib:greet`.
 - `MERRY->run_merry(child, "greet", "lib", ([]))` walks the child's ancestry via `query_parent()`, finds the script on the parent, evaluates it, and returns the literal.
-- A second Merry script attempts `clone_object("/foo/bar")` from inside Merry source. The SANDBOX(f) deny list in `merrynode.c` shadows `clone_object` with an error-throwing local; the call surfaces as "function 'clone_object' not allowed in merry code" and the test driver logs the sandbox firing.
+- Three more Merry scripts call `clone_object("/foo/bar")`, `save_object(...)` and `preprocess_file(...)` from inside Merry source. The SANDBOX(f) deny list in `merrynode.c` shadows each with an error-throwing local; every call must surface as exactly "function '<name>' not allowed in merry code", the `save_object` target must not appear on disk, and only then does the test driver log the sandbox firing.
 - A third Merry script calls `Spawn($this)` on the binding host. `Spawn` uses `::clone_object` to escape the local SANDBOX shadow, clones the binding host's clonable, and sets the new clone's ur-object to the binding host. The test verifies the spawned name matches the binding host's clonable path.
 - A fourth Merry script issues `$delay(1, FALSE); Set($this, "delay_fired", 1);`. The first call schedules a continuation via the binding host's `delayed_call`; one second later, `perform_delayed_call` fires `merry_continuation` on the mcontext LWO, which calls `run_merries` to resume execution and set the marker property. A `verify_delay` call_out polls the property at t=+2.
 - A fifth Merry script invokes `testspace::greet($who: "world");`. The test driver registers itself as the "testspace" script-space handler (exposing `query_method` / `call_method`); `LabelCall` walks the registry, finds the handler, and dispatches the named method with the inline locals overlaid on the merry-source `args` mapping.
@@ -127,19 +127,28 @@ result = run_merry(child, "greet", "lib", ([ ]));
 ### Phase 2 -- sandbox firing
 
 ```c
-bad_script = new_object(MERRY_DATA,
-                        "clone_object(\"/foo/bar\");");
-parent->set_property("merry:lib:badcall", bad_script);
-
-catch {
-    run_merry(child, "badcall", "lib", ([ ]));
-    /* unreachable on success */
-} : {
-    log_line("MerryApp:test: SANDBOX OK");
+why = sandbox_denied(parent, child, "badcall", "clone_object",
+                     "clone_object(\"/foo/bar\");");
+if (!why) {
+    why = sandbox_denied(parent, child, "badsave", "save_object",
+                         "save_object(\"" + SANDBOX_SAVE + "\");");
 }
+if (!why && file_info(SANDBOX_SAVE)) {
+    why = "save_object wrote " + SANDBOX_SAVE;
+}
+if (!why) {
+    why = sandbox_denied(parent, child, "badpre", "preprocess_file",
+                         "return preprocess_file(" +
+                         "\"/usr/Merry/include/merrynode.h\");");
+}
+if (why) {
+    log_line("MerryApp:test: FAIL: " + why);
+    return;
+}
+log_line("MerryApp:test: SANDBOX OK");
 ```
 
-The Merry source `clone_object("/foo/bar");` parses cleanly -- the parser accepts the identifier-call syntax. At evaluation, the wrapped LPC calls `clone_object("/foo/bar")` against the compiled program's namespace; `merrynode.c`'s `SANDBOX(clone_object)` macro defines a local error-thrower that takes precedence over the kfun. The call raises `function 'clone_object' not allowed in merry code`, which the test driver's `catch` block captures and logs as the success sentinel.
+The Merry source `clone_object("/foo/bar");` parses cleanly -- the parser accepts the identifier-call syntax. At evaluation, the wrapped LPC calls `clone_object("/foo/bar")` against the compiled program's namespace; `merrynode.c`'s `SANDBOX(clone_object)` macro defines a local error-thrower that takes precedence over the kfun. `sandbox_denied` binds and runs each script, and returns nil only when the call raised exactly `function '<name>' not allowed in merry code`; any other error, or none, is a FAIL. The `save_object` and `preprocess_file` cases matter because those two kfuns reach the filesystem through the auto object's access check, which a Merry node, owned by `Merry`, passes for any path under `/usr/Merry/`: without their `SANDBOX` entries a script could write and read files there.
 
 ### Phase 3 -- Spawn merryfun
 

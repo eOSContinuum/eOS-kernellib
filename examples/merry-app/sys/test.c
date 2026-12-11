@@ -10,10 +10,11 @@
  *      the parent, finds the script, evaluates it. The expected
  *      return value is the literal "MerryApp:test: ANCESTRY OK".
  *
- *   2. Sandbox-firing. A Merry script attempts to call
- *      clone_object, which is in the SANDBOX(f) deny list inside
- *      merrynode.c. The call must error with "function 'clone_object'
- *      not allowed in merry code".
+ *   2. Sandbox-firing. Merry scripts attempt to call clone_object,
+ *      save_object and preprocess_file, each in the SANDBOX(f) deny
+ *      list inside merrynode.c. Each call must error with exactly
+ *      "function '<name>' not allowed in merry code", and the
+ *      save_object target must not appear on disk.
  *
  *   3. Spawn merryfun. A Merry script invokes the
  *      Spawn() static merryfun on the binding host; Spawn calls
@@ -86,6 +87,7 @@ inherit "/usr/Merry/lib/merryapi";
 # define SCHEMA_NODE	"/usr/Schema/obj/schema_node"
 # define PERSIST_HELPER	"/usr/System/sys/persist_helper"
 # define RESULT_FILE	"/usr/MerryApp/data/test-result.log"
+# define SANDBOX_SAVE	"/usr/Merry/tmp/sandbox-save"
 
 static void run_tests();
 static void verify_delay(object child);
@@ -93,6 +95,8 @@ static void verify_suicide();
 static void verify_evict();
 static void phase17_verify();
 private void log_line(string msg);
+static string sandbox_denied(object parent, object child, string tag,
+			     string fname, string src);
 
 object delay_target;	/* binding host for phase 4; checked by verify_delay */
 object suicide_prog;	/* compiled node for phase 3c; nulls on destruct */
@@ -138,7 +142,7 @@ static void run_tests()
     object script, bad_script, spawn_script, delay_script, label_script;
     object dup_script;
     mixed result;
-    string spawn_name;
+    string spawn_name, why;
 
     log_line("MerryApp:test: starting");
 
@@ -182,21 +186,25 @@ static void run_tests()
 
     /* phase 2: sandbox-firing */
 
-    catch {
-	bad_script = new_object(MERRY_DATA,
-				"clone_object(\"/foo/bar\");");
-    } : {
-	log_line("MerryApp:test: FAIL: sandbox-script compile threw");
-	return;
-    }
-
-    parent->set_property("merry:lib:badcall", bad_script);
-
-    catch {
-	run_merry(child, "badcall", "lib", ([ ]));
-	log_line("MerryApp:test: FAIL: sandbox did not fire");
-	return;
-    } : {
+    {
+	why = sandbox_denied(parent, child, "badcall", "clone_object",
+			     "clone_object(\"/foo/bar\");");
+	if (!why) {
+	    why = sandbox_denied(parent, child, "badsave", "save_object",
+				 "save_object(\"" + SANDBOX_SAVE + "\");");
+	}
+	if (!why && file_info(SANDBOX_SAVE)) {
+	    why = "save_object wrote " + SANDBOX_SAVE;
+	}
+	if (!why) {
+	    why = sandbox_denied(parent, child, "badpre", "preprocess_file",
+				 "return preprocess_file(" +
+				 "\"/usr/Merry/include/merrynode.h\");");
+	}
+	if (why) {
+	    log_line("MerryApp:test: FAIL: " + why);
+	    return;
+	}
 	log_line("MerryApp:test: SANDBOX OK");
     }
 
@@ -1333,4 +1341,32 @@ private void log_line(string msg)
 	size = info ? info[0] : 0;
 	write_file(RESULT_FILE, msg + "\n", size);
     }
+}
+
+
+/*
+ * Run Merry source that calls a deny-listed kfun. Returns nil when the
+ * call errors with exactly the SANDBOX refusal for fname, else a
+ * description of what happened instead.
+ */
+static string sandbox_denied(object parent, object child, string tag,
+			     string fname, string src)
+{
+    object script;
+    string err, want;
+
+    err = catch(script = new_object(MERRY_DATA, src));
+    if (err) {
+	return fname + " script compile threw: " + err;
+    }
+    parent->set_property("merry:lib:" + tag, script);
+    err = catch(run_merry(child, tag, "lib", ([ ])));
+    want = "function '" + fname + "' not allowed in merry code";
+    if (!err) {
+	return "sandbox did not fire for " + fname;
+    }
+    if (err != want) {
+	return fname + " raised \"" + err + "\", not the sandbox refusal";
+    }
+    return nil;
 }
