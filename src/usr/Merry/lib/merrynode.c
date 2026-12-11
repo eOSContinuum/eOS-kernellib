@@ -587,9 +587,13 @@ SANDBOX(write_file)
 
 /* Kfun-delta additions: kfuns present in DGD 1.7.x cloud-server that
  * the historical deny list predates. Conservative-deny:
- * each is either escape-shaped (state restore, program removal,
- * file dump) or external-effect-shaped (UDP/telnet networking,
- * connection disconnect). */
+ * each is either escape-shaped (state save and restore, source
+ * preprocessing, program removal, file dump) or external-effect-shaped
+ * (UDP/telnet networking, connection disconnect). save_object and
+ * preprocess_file reach the filesystem through the auto object's
+ * wrappers, which check access for the calling program's owner: a
+ * Merry node is owned by Merry, so without these entries Merry code
+ * could write and read files anywhere under /usr/Merry/. */
 SANDBOX(remove_program)
 SANDBOX(restore_object)
 SANDBOX(dump_file)
@@ -603,3 +607,5 @@ SANDBOX(datagram_port)
 SANDBOX(datagram_users)
 SANDBOX(telnet_connect)
 SANDBOX(telnet_port)
+SANDBOX(save_object)
+SANDBOX(preprocess_file)
