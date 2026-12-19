@@ -479,6 +479,75 @@ static void run_tests()
 	return;
     }
 
+    /* A REFUSED merry:on:* write leaves no dispatch state behind. Merry
+     * source writes as the Merry domain, so its merry:on:* write on
+     * child (MerryApp) is refused by the gate. The refusal is caught
+     * here, in the same task, so a batch frame, cascade depth or
+     * cycle-chain key the refused dispatch left in TLS would still be
+     * live: the current batch id would read non-zero, and the allowed
+     * same-domain write of the same key below would report a false
+     * observer cycle. The Set and BatchedSet paths are each checked. */
+
+    {
+	string *tags, *keys, *srcs, err;
+	int i, clone_num;
+
+	tags = ({ "refused_set", "refused_batched" });
+	keys = ({ "merry:on:test:gate:refused:set:main",
+		  "merry:on:test:gate:refused:batched:main" });
+	srcs = ({ "Set($this, \"" + keys[0] + "\", \"refused\"); "
+		  + "return TRUE;",
+		  "BatchedSet($this, ([ \"" + keys[1] + "\": \"refused\" ])); "
+		  + "return TRUE;" });
+
+	for (i = 0; i < sizeof(tags); i++) {
+	    object script;
+
+	    err = catch(script = new_object(MERRY_DATA, srcs[i]));
+	    if (err) {
+		log_line("MerryApp:test: FAIL: " + tags[i]
+			 + " script compile threw: " + err);
+		return;
+	    }
+	    parent->set_property("merry:lib:" + tags[i], script);
+
+	    err = catch(run_merry(child, tags[i], "lib", ([ ])));
+	    if (!err) {
+		log_line("MerryApp:test: FAIL: " + tags[i]
+			 + " merry:on:* write was not refused");
+		return;
+	    }
+	    if (sscanf(err, "MERRY: caller domain Merry not authorized to "
+		       + "register on " + THING_PROG + "#%d",
+		       clone_num) != 1) {
+		log_line("MerryApp:test: FAIL: " + tags[i] + " raised \""
+			 + err + "\", not the registrar refusal");
+		return;
+	    }
+	    if (child->query_raw_property(keys[i]) != nil) {
+		log_line("MerryApp:test: FAIL: " + tags[i]
+			 + " refused write landed");
+		return;
+	    }
+	    if (MERRY_DAEMON->_current_batch_id() != 0) {
+		log_line("MerryApp:test: FAIL: " + tags[i] + " left batch "
+			 + MERRY_DAEMON->_current_batch_id() + " active");
+		return;
+	    }
+	    err = catch(child->set_property(keys[i], "gate-after-refusal"));
+	    if (err) {
+		log_line("MerryApp:test: FAIL: " + tags[i] + " allowed "
+			 + "write after the refusal threw: " + err);
+		return;
+	    }
+	    if (child->query_raw_property(keys[i]) != "gate-after-refusal") {
+		log_line("MerryApp:test: FAIL: " + tags[i] + " allowed "
+			 + "write after the refusal did not land");
+		return;
+	    }
+	}
+    }
+
     log_line("MerryApp:test: DISPATCH GATE OK");
 
     /* phase 6: batched_set (non-atomic) -- writes a

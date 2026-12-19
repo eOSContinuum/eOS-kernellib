@@ -71,12 +71,13 @@ Errors on: nil host, non-property-bearing host, unrecognized timing, malformed p
 
 The single entry point that property writes route through when the Merry daemon is loaded. `/lib/util/properties::set_property` calls it; application code rarely calls it directly. Documented here so the application-author can read failure modes that originate in dispatch and the cascade / cycle / veto behaviors.
 
-Cooperates with `set_property` via this contract: dispatcher does the implicit-batch wrap, the cascade-depth check, the cycle-chain check, the pre-observer fan-out, the raw write (`obj->set_raw_property(path, val)`), the main-observer fan-out, the post-observer fan-out, the cascade-depth decrement, and the implicit-batch exit. If a pre observer throws, the write does NOT land and the error propagates. If a main or post observer throws, the write HAS already landed; the error propagates and the batch status records `main-aborted` or `post-aborted`. The cycle check throws `merry: observer cycle detected at <object_name>:<path>` and records `cycle-detected`.
+Cooperates with `set_property` via this contract: dispatcher does the observer-registration write gate (for a `merry:on:*` / `merry:on-inherit:*` path only), the implicit-batch wrap, the cascade-depth check, the cycle-chain check, the pre-observer fan-out, the raw write (`obj->set_raw_property(path, val)`), the main-observer fan-out, the post-observer fan-out, the cascade-depth decrement, and the implicit-batch exit. If a pre observer throws, the write does NOT land and the error propagates. If a main or post observer throws, the write HAS already landed; the error propagates and the batch status records `main-aborted` or `post-aborted`. The cycle check throws `merry: observer cycle detected at <object_name>:<path>` and records `cycle-detected`. The write gate runs before any dispatch state is touched: a refused write throws the `_check_registrar` refusal having entered no implicit batch, raised no cascade depth, pushed no cycle-chain key and fired no observer, so a caller that catches the refusal and writes again in the same task dispatches from a clean state. Inside an explicit batch (`batched_set`), the batch handles the refusal as it handles any error its body raises: `main-aborted` when non-atomic, no trace when atomic.
 
 The pre/main/post timing slots around the property write, with the cascade bound, as a diagram:
 
 ```mermaid
 flowchart TD
+    WriteGate["Observer-registration write gate (merry:on:* / merry:on-inherit:* paths only)"]
     ImplicitBatch["Implicit-batch wrap (if no batch already active)"]
     CascadeCheck["Cascade-depth check"]
     CascadeBound["cascade bound (set_max_cascade_depth, default 32)"]
@@ -88,7 +89,7 @@ flowchart TD
     DepthDecrement["Cascade-depth decrement"]
     BatchExit["Implicit-batch exit"]
 
-    ImplicitBatch --> CascadeCheck --> CycleCheck --> PreFanout --> RawWrite --> MainFanout --> PostFanout --> DepthDecrement --> BatchExit
+    WriteGate --> ImplicitBatch --> CascadeCheck --> CycleCheck --> PreFanout --> RawWrite --> MainFanout --> PostFanout --> DepthDecrement --> BatchExit
     CascadeCheck -.-> CascadeBound
 ```
 
@@ -351,7 +352,7 @@ Each documented signature is exercised by at least one phase of the MerryApp smo
 | `register_observer` (multiple observers per slot fire in registration order) | 10b | `DISPATCH FANOUT OK` |
 | `register_observer` capability gate (cross-domain registration refused) | 5b | `REGISTRAR REJECT OK` |
 | `register_observer` non-property-bearing target refused | 5c | `TARGET REJECT OK` |
-| Dispatch-path write gate on `merry:on:*` / `merry:on-inherit:*` (direct + batched) | 5d | `DISPATCH GATE OK` |
+| Dispatch-path write gate on `merry:on:*` / `merry:on-inherit:*` (direct + batched; a caught refusal leaves no batch or cycle-chain state behind) | 5d | `DISPATCH GATE OK` |
 | `dispatch_set` -- pre / main / post sequencing | 11 | `DISPATCH ORDER OK` |
 | `dispatch_set` -- pre-veto, write does not land | 12 | `DISPATCH VETO OK` |
 | `dispatch_set` -- cycle detection | 13 | `DISPATCH CYCLE OK` |
