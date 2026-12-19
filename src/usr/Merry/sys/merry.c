@@ -1146,6 +1146,32 @@ mixed dispatch_set(object obj, string path, mixed val,
 
    _trace_dispatch("dispatch_set " + ::object_name(obj) + ":" + path);
 
+   /*
+    * A direct write of an observer-registration property (merry:on:* /
+    * merry:on-inherit:*) reaches this dispatcher without passing
+    * register_observer's _check_registrar gate. Apply the same registrar
+    * capability on the dispatch path so it cannot be used to install
+    * observers the writer is not authorized to register. KERNEL callers
+    * and same-domain writers pass exactly as in register_observer.
+    *
+    * The writer's program is threaded in as caller_program -- from
+    * set_property for the direct path, and from batched_set (via
+    * _run_kv_writes) for the batched path, since both would otherwise
+    * re-capture previous_program() as this daemon. For a direct
+    * MERRY->dispatch_set call that omits it, fall back to the immediate
+    * caller: fail closed, never skip the gate.
+    *
+    * The gate runs first, before the implicit batch, the cascade depth
+    * or the cycle chain is touched: a refusal then leaves no dispatch
+    * state behind for a caller that catches it and writes again in the
+    * same task, and no pre observer fires for a write that cannot land.
+    */
+   if (sscanf(path, "merry:on:%*s") != 0 ||
+       sscanf(path, "merry:on-inherit:%*s") != 0) {
+      _check_registrar(caller_program ? caller_program : previous_program(),
+                       ::object_name(obj));
+   }
+
    implicit_batch_id = _enter_implicit_batch();
 
    ctx = _current_batch_context();
@@ -1234,27 +1260,6 @@ mixed dispatch_set(object obj, string path, mixed val,
          _exit_implicit_batch(implicit_batch_id, "pre-vetoed", err);
       }
       error(err);
-   }
-
-   /*
-    * A direct write of an observer-registration property (merry:on:* /
-    * merry:on-inherit:*) reaches the write here without passing
-    * register_observer's _check_registrar gate. Apply the same registrar
-    * capability on the dispatch path so it cannot be used to install
-    * observers the writer is not authorized to register. KERNEL callers
-    * and same-domain writers pass exactly as in register_observer.
-    *
-    * The writer's program is threaded in as caller_program -- from
-    * set_property for the direct path, and from batched_set (via
-    * _run_kv_writes) for the batched path, since both would otherwise
-    * re-capture previous_program() as this daemon. For a direct
-    * MERRY->dispatch_set call that omits it, fall back to the immediate
-    * caller: fail closed, never skip the gate.
-    */
-   if (sscanf(path, "merry:on:%*s") != 0 ||
-       sscanf(path, "merry:on-inherit:%*s") != 0) {
-      _check_registrar(caller_program ? caller_program : previous_program(),
-                       ::object_name(obj));
    }
 
    obj->set_raw_property(path, val);
