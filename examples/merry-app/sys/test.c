@@ -134,6 +134,7 @@ static void setup_and_run()
 
 static void run_tests()
 {
+    string err;
     object parent, child, dup_host;
     object script, bad_script, spawn_script, delay_script, label_script;
     object dup_script;
@@ -393,27 +394,30 @@ static void run_tests()
      * far rode the accept path (caller domain == target domain). The
      * reject branch -- a caller from one domain registering on a
      * target in another domain, without approved-registrar
-     * membership -- must throw for both gated surfaces. The Merry
-     * daemon itself serves as the cross-domain target. */
+     * membership -- must throw for both gated surfaces, and with the
+     * registrar gate's own refusal: any other error would mean
+     * something else stopped the call. The Merry daemon itself serves
+     * as the cross-domain target. */
 
-    catch {
-	MERRY_DAEMON->register_script_space("rejectspace",
-					    find_object(MERRY_DAEMON));
+    err = catch(MERRY_DAEMON->register_script_space("rejectspace",
+						    find_object(MERRY_DAEMON)));
+    if (err != "MERRY: caller domain MerryApp not authorized to register " +
+	       "on " + MERRY_DAEMON) {
 	log_line("MerryApp:test: FAIL: cross-domain register_script_space "
-		 + "did not throw");
+		 + "raised \"" + (err ? err : "no error")
+		 + "\", not the registrar refusal");
 	return;
-    } : {
-	/* expected: the gate refused the cross-domain registration */
     }
 
-    catch {
-	MERRY_DAEMON->register_observer(find_object(MERRY_DAEMON),
-	    "test:reject", "main", "return TRUE;");
+    err = catch(MERRY_DAEMON->register_observer(find_object(MERRY_DAEMON),
+						"test:reject", "main",
+						"return TRUE;"));
+    if (err != "MERRY: caller domain MerryApp not authorized to register " +
+	       "on " + MERRY_DAEMON) {
 	log_line("MerryApp:test: FAIL: cross-domain register_observer "
-		 + "did not throw");
+		 + "raised \"" + (err ? err : "no error")
+		 + "\", not the registrar refusal");
 	return;
-    } : {
-	/* expected: same gate, same refusal */
     }
 
     log_line("MerryApp:test: REGISTRAR REJECT OK");
@@ -425,16 +429,20 @@ static void run_tests()
      * missing function returns nil). The daemon must now refuse.
      * This driver inherits no property lib, so it is its own
      * negative target -- and the domain matches, so the registrar
-     * gate passes and the property-bearer check is what throws. */
+     * gate passes and the property-bearer check is what throws; the
+     * check below requires that check's own message. */
 
-    catch {
-	MERRY_DAEMON->register_observer(this_object(),
-	    "test:badtarget", "main", "return TRUE;");
+    err = catch(MERRY_DAEMON->register_observer(this_object(),
+						"test:badtarget", "main",
+						"return TRUE;"));
+    if (err != "MERRY: target " + object_name(this_object()) +
+	       " does not carry the property API " +
+	       "(inherit /lib/util/properties)") {
 	log_line("MerryApp:test: FAIL: register_observer on a "
-		 + "non-property-bearing target did not throw");
+		 + "non-property-bearing target raised \""
+		 + (err ? err : "no error")
+		 + "\", not the property-bearer refusal");
 	return;
-    } : {
-	/* expected: the daemon refused the target */
     }
 
     log_line("MerryApp:test: TARGET REJECT OK");
@@ -570,17 +578,16 @@ static void run_tests()
      * "main-aborted" and the error must propagate to caller's catch{}. */
 
     catch {
-	int err_caught, i;
+	int i;
 	mixed *status_after;
 
-	err_caught = 0;
-	catch {
-	    MERRY_DAEMON->batch(this_object(), "_throw_for_test", ({ }));
-	} : {
-	    err_caught = 1;
-	}
-	if (!err_caught) {
-	    log_line("MerryApp:test: FAIL: batch() did not propagate throw");
+	err = catch(MERRY_DAEMON->batch(this_object(), "_throw_for_test",
+					({ })));
+	if (err != "MerryApp:test: deliberate throw for batch abort "
+		   + "verification") {
+	    log_line("MerryApp:test: FAIL: batch() raised \""
+		     + (err ? err : "no error")
+		     + "\", not the callable's throw");
 	    return;
 	}
 	/* Scan a small batch-id window looking for the main-aborted
@@ -701,29 +708,45 @@ static void run_tests()
     /* phase 12: dispatcher -- pre veto per the pre-veto contract. Register a
      * pre observer that throws; verify (1) the error propagates to
      * caller, (2) the value did NOT land (pre veto aborts before the
-     * write step). Initial value seeded via set_raw_property so the
-     * dispatcher does not fire on the seed. */
+     * write step), (3) the vetoed dispatch left none of the state it
+     * pushed: no batch is active, and once the veto observer is
+     * removed a write of the same key lands -- a cascade depth or
+     * cycle-chain key left behind would refuse it. Initial value
+     * seeded via set_raw_property so the dispatcher does not fire on
+     * the seed. */
 
     catch {
-	int err_caught;
-
 	child->set_raw_property("test:dispatch:veto", 100);
 
 	MERRY_DAEMON->register_observer(child, "test:dispatch:veto", "pre",
 	    "error(\"merry: pre observer veto\");");
 
-	err_caught = 0;
-	catch {
-	    child->set_property("test:dispatch:veto", 200);
-	} : {
-	    err_caught = 1;
-	}
-	if (!err_caught) {
-	    log_line("MerryApp:test: FAIL: DISPATCH VETO did not propagate");
+	err = catch(child->set_property("test:dispatch:veto", 200));
+	if (err != "merry: pre observer veto") {
+	    log_line("MerryApp:test: FAIL: DISPATCH VETO raised \""
+		     + (err ? err : "no error")
+		     + "\", not the observer's veto");
 	    return;
 	}
 	if (child->query_raw_property("test:dispatch:veto") != 100) {
 	    log_line("MerryApp:test: FAIL: DISPATCH VETO wrote despite veto");
+	    return;
+	}
+	if (MERRY_DAEMON->_current_batch_id() != 0) {
+	    log_line("MerryApp:test: FAIL: DISPATCH VETO left batch "
+		     + MERRY_DAEMON->_current_batch_id() + " active");
+	    return;
+	}
+	MERRY_DAEMON->remove_observer(child, "test:dispatch:veto", "pre", 0);
+	err = catch(child->set_property("test:dispatch:veto", 300));
+	if (err) {
+	    log_line("MerryApp:test: FAIL: DISPATCH VETO write after the "
+		     + "veto threw: " + err);
+	    return;
+	}
+	if (child->query_raw_property("test:dispatch:veto") != 300) {
+	    log_line("MerryApp:test: FAIL: DISPATCH VETO write after the "
+		     + "veto did not land");
 	    return;
 	}
     } : {
@@ -735,23 +758,20 @@ static void run_tests()
 
     /* phase 13: dispatcher -- cycle detection per the cascade-depth bound.
      * Register a main observer that writes the SAME property; the
-     * recursive dispatch must detect the cycle and throw. The outer
-     * set_property error string must include "cycle". */
+     * recursive dispatch must detect the cycle and throw, and the
+     * outer set_property error must be the cycle detector's own
+     * message, naming the (object, path) key it found twice. */
 
     catch {
-	int err_caught;
-
 	MERRY_DAEMON->register_observer(child, "test:cycle", "main",
 	    "Set($this, \"test:cycle\", 99); return TRUE;");
 
-	err_caught = 0;
-	catch {
-	    child->set_property("test:cycle", 1);
-	} : {
-	    err_caught = 1;
-	}
-	if (!err_caught) {
-	    log_line("MerryApp:test: FAIL: DISPATCH CYCLE did not detect");
+	err = catch(child->set_property("test:cycle", 1));
+	if (err != "merry: observer cycle detected at "
+		   + object_name(child) + ":test:cycle") {
+	    log_line("MerryApp:test: FAIL: DISPATCH CYCLE raised \""
+		     + (err ? err : "no error")
+		     + "\", not the cycle detector's refusal");
 	    return;
 	}
     } : {
@@ -936,7 +956,6 @@ static void run_tests()
 
     catch {
 	string *descs;
-	int err_caught;
 
 	MERRY_DAEMON->remove_observer(child, "test:dispatch:fanout", "main", 0);
 
@@ -958,29 +977,30 @@ static void run_tests()
 	    return;
 	}
 
-	err_caught = 0;
-	catch {
-	    MERRY_DAEMON->remove_observer(child, "test:dispatch:fanout",
-					  "main", 5);
-	} : {
-	    err_caught = 1;
-	}
-	if (!err_caught) {
+	err = catch(MERRY_DAEMON->remove_observer(child, "test:dispatch:fanout",
+						  "main", 5));
+	if (err != "remove_observer: index 5 out of range for "
+		   + "merry:on:test:dispatch:fanout:main (1 observer)") {
 	    log_line("MerryApp:test: FAIL: OBSERVER REMOVE out-of-range index "
-		     + "did not throw");
+		     + "raised \"" + (err ? err : "no error")
+		     + "\", not the range refusal");
+	    return;
+	}
+	/* the refusal removed nothing: the remaining observer is intact */
+	if (sizeof(MERRY_DAEMON->query_observers(child, "test:dispatch:fanout",
+						 "main")) != 1) {
+	    log_line("MerryApp:test: FAIL: OBSERVER REMOVE out-of-range index "
+		     + "changed the slot");
 	    return;
 	}
 
-	err_caught = 0;
-	catch {
-	    MERRY_DAEMON->remove_observer(find_object(MERRY_DAEMON),
-					  "test:reject", "main", 0);
-	} : {
-	    err_caught = 1;
-	}
-	if (!err_caught) {
+	err = catch(MERRY_DAEMON->remove_observer(find_object(MERRY_DAEMON),
+						  "test:reject", "main", 0));
+	if (err != "MERRY: caller domain MerryApp not authorized to register "
+		   + "on " + MERRY_DAEMON) {
 	    log_line("MerryApp:test: FAIL: OBSERVER REMOVE cross-domain caller "
-		     + "was not refused");
+		     + "raised \"" + (err ? err : "no error")
+		     + "\", not the registrar refusal");
 	    return;
 	}
     } : {
@@ -1103,8 +1123,10 @@ static void run_tests()
 	    "if (Obj($this) != $this) return 13;\n" +
 	    "if (Str($this) != \"MerryApp:demo:parent\") return 14;\n" +
 	    "if (Obj(\"MerryApp:demo:parent\") != $this) return 15;\n" +
-	    "if (!catch(Int(\"abc\"))) return 16;\n" +
-	    "if (!catch(Str(([ \"a\": 1 ])))) return 17;\n" +
+	    "if (catch(Int(\"abc\")) != " +
+	    "\"Int(): cannot convert value to integer\") return 16;\n" +
+	    "if (catch(Str(([ \"a\": 1 ]))) != " +
+	    "\"Str(): cannot convert value to string\") return 17;\n" +
 	    "return 0;");
 	parent->set_property("merry:lib:coerce", coerce_script);
 	result = run_merry(parent, "coerce", "lib", ([ ]));
@@ -1142,8 +1164,11 @@ static void run_tests()
 	    "if (strlen(Dump(([ \"a\": ({ nil }) ]))) == 0) return 5;\n" +
 	    "cyc = ({ 1 });\n" +
 	    "cyc[0] = cyc;\n" +
-	    "if (!catch(Encode(cyc))) return 6;\n" +
-	    "if (!catch(Decode(\"({ bogus\"))) return 7;\n" +
+	    "if (catch(Encode(cyc)) != " +
+	    "\"coercion: cannot encode an aliased or cyclic structure\")" +
+	    " return 6;\n" +
+	    "if (catch(Decode(\"({ bogus\")) != " +
+	    "\"coercion: bad token at offset 3\") return 7;\n" +
 	    "return 0;");
 	parent->set_property("merry:lib:codec", codec_script);
 	result = run_merry(parent, "codec", "lib", ([ ]));
