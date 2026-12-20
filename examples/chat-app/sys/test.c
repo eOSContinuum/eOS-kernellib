@@ -208,7 +208,7 @@ static void run_tests()
     object alice, bob, carol;
     object room_a;
     mixed token;
-    int rejected;
+    string err;
 
     log_line("ChatApp:test: starting");
 
@@ -232,22 +232,27 @@ static void run_tests()
      *
      * bob (no admin token) calls admin->kick. The capability check
      * walks bob's admin-tokens list, finds nothing matching room_a +
-     * "kick", and throws. The catch{} below converts the throw into
-     * a CAP-REJECT OK sentinel.
+     * "kick", and throws. The check below requires the admin-token
+     * refusal's own message: any other error -- a nil argument, an
+     * access failure -- would mean a different guard stopped the
+     * call, and must not pass for the capability check.
      */
-    rejected = 0;
-    catch {
-	ADMIN_DAEMON->kick(bob, alice, room_a);
-    } : {
-	rejected = 1;
-    }
-    if (!rejected) {
-	log_line("ChatApp:test: FAIL: CAP-REJECT kick did not throw");
+    err = catch(ADMIN_DAEMON->kick(bob, alice, room_a));
+    if (err != "admin: actor bob not authorized for kick in room " +
+	       "ChatApp:Room:LobbyA") {
+	log_line("ChatApp:test: FAIL: CAP-REJECT kick raised \"" +
+		 (err ? err : "no error") + "\", not the admin-token refusal");
 	return;
     }
-    /* The reject must not have removed alice from the room. */
+    /* The reject must not have removed alice from the room, on either
+     * side of the membership: kick's leave_room writes the room's
+     * member list and the target's subscription list. */
     if (!member(alice, room_a->query_members())) {
 	log_line("ChatApp:test: FAIL: CAP-REJECT membership mutated");
+	return;
+    }
+    if (!member(room_a, alice->query_subscriptions())) {
+	log_line("ChatApp:test: FAIL: CAP-REJECT subscription mutated");
 	return;
     }
     log_line("ChatApp:test: CAP-REJECT OK");
@@ -341,10 +346,11 @@ static void run_tests()
      * callable from Merry only if no SANDBOX() shadow masks it.
      *
      * The compile is in its own catch{} (a throw there is a FAIL --
-     * the registration is supposed to succeed). The fire is in a
-     * separate catch{} that EXPECTS the throw; reaching the line after
-     * run_merry without a throw is the FAIL. A final guard confirms
-     * the forbidden write produced no file.
+     * the registration is supposed to succeed). The fire EXPECTS the
+     * sandbox's own refusal: no error, or any other error, is the
+     * FAIL, since an access check refusing the write would also throw
+     * and would say nothing about the deny list. A final guard
+     * confirms the forbidden write produced no file.
      */
     catch {
 	object reject_script;
@@ -359,14 +365,10 @@ static void run_tests()
     }
 
     catch(remove_file(HACK_FILE));
-    rejected = 0;
-    catch {
-	run_merry(room_a, "chat-room.intrusion:main", "on", ([ ]));
-    } : {
-	rejected = 1;
-    }
-    if (!rejected) {
-	log_line("ChatApp:test: FAIL: SANDBOX-REJECT denied kfun did not throw");
+    err = catch(run_merry(room_a, "chat-room.intrusion:main", "on", ([ ])));
+    if (err != "function 'write_file' not allowed in merry code") {
+	log_line("ChatApp:test: FAIL: SANDBOX-REJECT write_file raised \"" +
+		 (err ? err : "no error") + "\", not the sandbox refusal");
 	return;
     }
     if (file_info(HACK_FILE)) {
@@ -474,7 +476,6 @@ static void run_tests()
      * is what makes the rollback total. */
     {
 	object room_p7, eve;
-	int threw;
 
 	catch {
 	    room_p7 = spawn_room("ChatApp:Room:RollbackP7");
@@ -491,14 +492,16 @@ static void run_tests()
 	    return;
 	}
 
-	threw = 0;
-	catch {
-	    atomic_post_then_fail(alice, room_p7, "@eve hi");
-	} : {
-	    threw = 1;
+	err = catch(atomic_post_then_fail(alice, room_p7, "@eve hi"));
+	if (err != "EVENT-ROLLBACK deliberate failure") {
+	    log_line("ChatApp:test: FAIL: EVENT-ROLLBACK atomic post raised \"" +
+		     (err ? err : "no error") + "\", not its deliberate failure");
+	    return;
 	}
-	if (!threw) {
-	    log_line("ChatApp:test: FAIL: EVENT-ROLLBACK atomic post did not throw");
+	/* the post made three writes: the arrival property itself, the
+	 * main observer's history append, the post observer's mention */
+	if (room_p7->query_raw_property("chat-room.message") != nil) {
+	    log_line("ChatApp:test: FAIL: EVENT-ROLLBACK arrival survived the rollback");
 	    return;
 	}
 	if (sizeof(room_p7->query_messages()) != 0) {
@@ -729,7 +732,6 @@ static void run_tests()
      * objects with no application-level transaction code. */
     {
 	object room_ba, room_bb;
-	int threw;
 
 	catch {
 	    room_ba = spawn_room("ChatApp:Room:BatchA");
@@ -749,16 +751,12 @@ static void run_tests()
 	}
 	log_line("ChatApp:test: ATOMIC-COMMIT OK");
 
-	threw = 0;
-	catch {
-	    MERRY_DAEMON->batch(this_object(), "cross_write_then_fail",
-				({ room_ba, room_bb, "rollback" }),
-				([ "atomic": 1 ]));
-	} : {
-	    threw = 1;
-	}
-	if (!threw) {
-	    log_line("ChatApp:test: FAIL: ATOMIC-ROLLBACK batch did not throw");
+	err = catch(MERRY_DAEMON->batch(this_object(), "cross_write_then_fail",
+					({ room_ba, room_bb, "rollback" }),
+					([ "atomic": 1 ])));
+	if (err != "ATOMIC-ROLLBACK deliberate failure") {
+	    log_line("ChatApp:test: FAIL: ATOMIC-ROLLBACK batch raised \"" +
+		     (err ? err : "no error") + "\", not its deliberate failure");
 	    return;
 	}
 	/* both rooms still hold only the committed message; the failed
@@ -780,22 +778,22 @@ static void run_tests()
      * unambiguous (one ends with a message, the other empty). */
     {
 	object room_pa, room_pb;
-	int threw;
 
-	threw = 0;
 	catch {
 	    room_pa = spawn_room("ChatApp:Room:PartialA");
 	    room_pb = spawn_room("ChatApp:Room:PartialB");
-
-	    /* no "atomic" opt: a plain batch run, throw is not rolled back */
-	    MERRY_DAEMON->batch(this_object(), "cross_write_then_fail",
-				({ room_pa, room_pb, "partial" }),
-				([ ]));
 	} : {
-	    threw = 1;
+	    log_line("ChatApp:test: FAIL: PARTIAL-STATE setup threw");
+	    return;
 	}
-	if (!threw) {
-	    log_line("ChatApp:test: FAIL: PARTIAL-STATE non-atomic batch did not throw");
+
+	/* no "atomic" opt: a plain batch run, throw is not rolled back */
+	err = catch(MERRY_DAEMON->batch(this_object(), "cross_write_then_fail",
+					({ room_pa, room_pb, "partial" }),
+					([ ])));
+	if (err != "ATOMIC-ROLLBACK deliberate failure") {
+	    log_line("ChatApp:test: FAIL: PARTIAL-STATE non-atomic batch raised \"" +
+		     (err ? err : "no error") + "\", not its deliberate failure");
 	    return;
 	}
 	/* the first write survived (no rollback); the second never ran */
