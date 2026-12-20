@@ -68,6 +68,7 @@ private inherit "/lib/util/coercion";
 /* where Vault->store lands CONFIG_NAME on disk: the Vault root plus the
  * colon-separated name with colons as directory separators. */
 # define VAULT_FILE	"/usr/Vault/data/vault/MyApp/config/main.xml"
+# define ITEM2_FILE	"/usr/Vault/data/vault/MyApp/core/item2.xml"
 # define RESULT_FILE	"/usr/MyApp/data/test-result.log"
 
 static void run_tests();
@@ -453,15 +454,16 @@ static void run_core_tests()
 static void run_codec_test()
 {
     mixed *vals;
-    mixed a, b;
-    string enc;
+    mixed a, b, lwo;
+    string enc, err, *bad, *want;
     int i;
 
     /* phase 7: the coercion codec itself. Every encodable shape
      * round-trips exactly (canonical encoding compared after a
      * decode/encode cycle, plus value-level checks where == is
-     * meaningful), and every refusal path refuses: aliased and cyclic
-     * structures, light-weight objects, and malformed input. */
+     * meaningful), and every refusal path refuses with its own
+     * message: aliased and cyclic structures, light-weight objects,
+     * and malformed input. */
     vals = ({ 0, -42, 123456789,
 	      0.1, -2.5, 1.0e10,
 	      "", "line\nwith\ttabs \"quotes\" and \\slashes",
@@ -487,27 +489,43 @@ static void run_codec_test()
 
     a = ({ 0 });
     a[0] = a;
-    if (!catch(encodeValue(a))) {
-	log_line("MyApp:test: FAIL: cyclic encode did not throw");
+    err = catch(encodeValue(a));
+    if (err != "coercion: cannot encode an aliased or cyclic structure") {
+	log_line("MyApp:test: FAIL: cyclic encode raised \"" +
+		 (err ? err : "no error") + "\", not the codec's refusal");
 	return;
     }
     b = ({ 1 });
-    if (!catch(encodeValue(({ b, b })))) {
-	log_line("MyApp:test: FAIL: aliased encode did not throw");
+    err = catch(encodeValue(({ b, b })));
+    if (err != "coercion: cannot encode an aliased or cyclic structure") {
+	log_line("MyApp:test: FAIL: aliased encode raised \"" +
+		 (err ? err : "no error") + "\", not the codec's refusal");
 	return;
     }
-    if (!catch(encodeValue(XML->parse("<a>b</a>")))) {
-	log_line("MyApp:test: FAIL: light-weight encode did not throw");
+    /* built outside the catch, so a parse failure cannot pass for the
+     * codec's refusal */
+    lwo = XML->parse("<a>b</a>");
+    err = catch(encodeValue(lwo));
+    if (err != "coercion: cannot encode a light-weight object") {
+	log_line("MyApp:test: FAIL: light-weight encode raised \"" +
+		 (err ? err : "no error") + "\", not the codec's refusal");
 	return;
     }
 
-    if (!catch(decodeValue("({ 1")) ||
-	!catch(decodeValue("\"open")) ||
-	!catch(decodeValue("<MyApp:no:such:object>")) ||
-	!catch(decodeValue("5 x")) ||
-	!catch(decodeValue(""))) {
-	log_line("MyApp:test: FAIL: malformed decode did not throw");
-	return;
+    bad = ({ "({ 1", "\"open", "<MyApp:no:such:object>", "5 x", "" });
+    want = ({ "coercion: bad array separator at offset 4",
+	      "coercion: unterminated string",
+	      "coercion: no object: MyApp:no:such:object",
+	      "coercion: trailing text at offset 2",
+	      "coercion: unexpected end of input" });
+    for (i = 0; i < sizeof(bad); i++) {
+	err = catch(decodeValue(bad[i]));
+	if (err != want[i]) {
+	    log_line("MyApp:test: FAIL: malformed decode of '" + bad[i] +
+		     "' raised \"" + (err ? err : "no error") +
+		     "\", not \"" + want[i] + "\"");
+	    return;
+	}
     }
 
     log_line("MyApp:test: CODEC OK");
@@ -574,30 +592,48 @@ static void run_core_roundtrip_test()
 static void run_core_reject_test()
 {
     object item;
-    mixed a, b;
+    mixed a, b, *pre, *post;
+    string err;
 
     /* phase 9: unencodable property values refuse loudly at store
      * time -- the whole export aborts rather than writing a lossy
-     * file. Cyclic, aliased, and light-weight values each throw. */
+     * file. Cyclic, aliased, and light-weight values each throw the
+     * codec's own refusal, and the item's XML file is left as it was.
+     * The vault's data directory survives run-example.sh's clean
+     * slate, so the file is compared with its state before the
+     * stores rather than asserted absent. */
     item = clone_object(ITEM_PROG);
     item->set_object_name("MyApp:core:item2");
+    pre = file_info(ITEM2_FILE);
 
     a = ({ 0 });
     a[0] = a;
     item->set_property("core:bad", a);
-    if (!catch(VAULT->store(item))) {
-	log_line("MyApp:test: FAIL: cyclic store did not throw");
+    err = catch(VAULT->store(item));
+    if (err != "coercion: cannot encode an aliased or cyclic structure") {
+	log_line("MyApp:test: FAIL: cyclic store raised \"" +
+		 (err ? err : "no error") + "\", not the codec's refusal");
 	return;
     }
     b = ({ 1 });
     item->set_property("core:bad", ({ b, b }));
-    if (!catch(VAULT->store(item))) {
-	log_line("MyApp:test: FAIL: aliased store did not throw");
+    err = catch(VAULT->store(item));
+    if (err != "coercion: cannot encode an aliased or cyclic structure") {
+	log_line("MyApp:test: FAIL: aliased store raised \"" +
+		 (err ? err : "no error") + "\", not the codec's refusal");
 	return;
     }
     item->set_property("core:bad", XML->parse("<a>b</a>"));
-    if (!catch(VAULT->store(item))) {
-	log_line("MyApp:test: FAIL: light-weight store did not throw");
+    err = catch(VAULT->store(item));
+    if (err != "coercion: cannot encode a light-weight object") {
+	log_line("MyApp:test: FAIL: light-weight store raised \"" +
+		 (err ? err : "no error") + "\", not the codec's refusal");
+	return;
+    }
+    post = file_info(ITEM2_FILE);
+    if ((pre == nil) != (post == nil) ||
+	(post && (post[0] != pre[0] || post[1] != pre[1]))) {
+	log_line("MyApp:test: FAIL: refused store changed " + ITEM2_FILE);
 	return;
     }
     item->clear_property("core:bad");

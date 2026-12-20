@@ -16,7 +16,7 @@ The example is grown incrementally: the first revision wires the capability-sepa
 - **Phase 4 (SANDBOX-REJECT)**: a sibling reaction whose source calls `write_file` -- a kfun in the `SANDBOX()` deny list -- is loaded on a distinct property path. Registration (compile) SUCCEEDS, because the Merry compiler resolves `write_file` to the local `SANDBOX(write_file)` shadow method, which exists. The first invocation errors with `function 'write_file' not allowed in merry code` (logged `[caught]`); the driver asserts the throw fired and that no file was created. The deny-by-shadow model is implicit-whitelist-by-presence: a kfun is callable from Merry only if no `SANDBOX()` shadow masks it.
 - **Phase 5 (EVENT-ATOMIC)**: a room carries the append observer plus a post-timing mention-notify observer. alice posts a message mentioning dave; `post_message` resolves `@dave` into the message's `mentions` list. The post observer fires synchronously, within the same `set_property` that wrote `chat-room.message`, and writes dave's `chat-user.mention-tracker`. The driver asserts the tracker already names the room the instant `post_message` returns -- event notification atomic with state change. The sender carries no notification logic; the "asynchronous" part is the agent-side experience (it registered a listener, it did not poll).
 - **Phase 6 (NO-REACT)**: the same mention post on a room with the append observer but no mention-notify observer. The dispatcher fires nothing at post timing, so the target's mention-tracker stays empty -- reactions happen only where observers are registered.
-- **Phase 7 (EVENT-ROLLBACK)**: `atomic_post_then_fail` posts a message mentioning eve inside a DGD `atomic` function, then throws. The rollback unwinds every write the task made -- the message-log append and the synchronous mention-notify observer's cross-user Set alike. The driver asserts neither survived: the event is atomic with the state change, so when the change rolls back the event did not fire. (A queued or `$delay`-deferred notification would have escaped the envelope and fired anyway.)
+- **Phase 7 (EVENT-ROLLBACK)**: `atomic_post_then_fail` posts a message mentioning eve inside a DGD `atomic` function, then throws. The rollback unwinds every write the task made: the arrival property itself, the message-log append and the synchronous mention-notify observer's cross-user Set. The driver asserts none survived: the event is atomic with the state change, so when the change rolls back the event did not fire. (A queued or `$delay`-deferred notification would have escaped the envelope and fired anyway.)
 - **Phase 8 (DEFERRED-OP)**: a distinct capability, kept separate so it is not conflated with phase 5's atomic notification. A post observer schedules a `$delay()` continuation that writes a delivery-receipt marker on a later tick. The driver asserts the receipt is *not* set when `post_message` returns, and a t+4 `call_out` confirms it appears once the continuation has run -- a cross-operation deferred operation that does not share the triggering write's atomic envelope. Exercises the substrate's compiled-observer continuation (`docs/dispatcher.md`).
 - **Phase 9 (COHERENCE-SERIALIZE)**: two users contend for the single open slot in a capacity-1 room. Each `claim_slot` re-reads the room's CURRENT member list at write time, and each call is its own atomic task, so the two claims serialize: the first commits and fills the room; the second observes the post-commit membership and is refused. The driver asserts exactly one claim won, the room holds exactly the winner, and the loser is not a member. No lock and no coordination protocol -- the runtime's coherent-state read at write time is the serialization.
 - **Phase 9b (LOST-UPDATE)**: the failure mode the coherent-state read removes, shown by contrast. Both writers call `claim_slot_stale` with the SAME member-list snapshot, captured before either committed; the second write overwrites the first, so one writer's claim is lost and only the other remains. The driver asserts the lost update appeared. Real code uses `claim_slot` (current read at write time); `claim_slot_stale` exists only to make the bug an external coordination protocol would otherwise have to prevent visible.
@@ -120,8 +120,11 @@ asserts. The build patterns these phases prove are documented in
 The driver clones three users (alice, bob, carol) and one room. None of
 them carry an admin token at this point. bob calls
 `admin->kick(alice, room_a)`; the capability check finds no matching
-token and throws. The driver's `catch{}` converts the throw into the
-sentinel and asserts that the membership of `room_a` did not mutate.
+token and throws `admin: actor bob not authorized for kick in room
+ChatApp:Room:LobbyA`. The driver requires that exact message, so no
+other error can pass for the capability refusal, and asserts that
+neither side of the membership mutated: alice is still in `room_a`'s
+member list and `room_a` is still in her subscriptions.
 
 The boot log carries the `[caught]` annotation that DGD writes for any
 error-that-was-caught:
@@ -195,8 +198,10 @@ first invocation, when the shadow body runs and raises:
 ```
 
 The boot log carries the full call stack down to `merrynode.c`'s
-`SANDBOX(write_file)` shadow. The driver's `catch{}` converts the throw
-into the sentinel and asserts that no `hack.txt` was created.
+`SANDBOX(write_file)` shadow. The driver requires that exact message,
+since an access check refusing the write would also throw and would
+say nothing about the deny list, and asserts that no `hack.txt` was
+created.
 
 ### Phase 5 -- synchronous cross-user notification (`EVENT-ATOMIC OK`)
 
@@ -229,10 +234,12 @@ observer is registered, so the message is still recorded.
 
 `atomic_post_then_fail` posts a message mentioning eve inside a DGD
 `atomic` function, then throws. The rollback unwinds every write the
-task made -- the message-log append and the observer's cross-user
-mention-tracker Set. After the caught throw, the room has no message
-and eve has no notification: the event "did not fire" in the same sense
-the state change "did not occur".
+task made: the arrival property itself, the main observer's
+message-log append and the post observer's cross-user mention-tracker
+Set. After the caught throw, which must be the helper's own deliberate
+failure, the room has no arrival and no message and eve has no
+notification: the event "did not fire" in the same sense the state
+change "did not occur".
 
 ### Phase 8 -- a deferred operation, kept distinct (`DEFERRED-OP OK`)
 
