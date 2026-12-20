@@ -73,11 +73,16 @@ static void setup_and_run()
 
 
 /*
- * TRUE iff decoding the hex-encoded CBOR item raises an error
+ * the error decoding the hex-encoded CBOR item raises, or nil if it
+ * decodes; the hex is decoded outside the catch, so a bad fixture
+ * cannot pass for a CBOR refusal
  */
-private int rejects(string hexData)
+private string rejects(string hexData)
 {
-    return !!catch(cbor::decode(hex::decodeString(hexData)));
+    string data;
+
+    data = hex::decodeString(hexData);
+    return catch(cbor::decode(data));
 }
 
 /*
@@ -239,7 +244,7 @@ private void test_cbor_prefix()
 
 private void test_cbor_rejects()
 {
-    string *bad;
+    string *bad, *want, err;
     int i;
 
     bad = ({
@@ -254,10 +259,24 @@ private void test_cbor_rejects()
 	"a101f6",		/* null map value */
 	"8101f4"		/* array declaring 1 item, trailing byte */
     });
+    want = ({
+	"cbor: truncated",
+	"cbor: truncated",
+	"cbor: indefinite length not supported",
+	"cbor: tags not supported",
+	"cbor: floats not supported",
+	"cbor: undefined not supported",
+	"cbor: malformed initial byte",
+	"cbor: duplicate map key",
+	"cbor: null map value not representable",
+	"cbor: trailing bytes after item"
+    });
     for (i = 0; i < sizeof(bad); i++) {
-	if (!rejects(bad[i])) {
-	    log_line("WebAuthn:test: FAIL: CBOR accepted malformed input " +
-		     bad[i]);
+	err = rejects(bad[i]);
+	if (err != want[i]) {
+	    log_line("WebAuthn:test: FAIL: CBOR input " + bad[i] +
+		     " raised \"" + (err ? err : "no error") + "\", not \"" +
+		     want[i] + "\"");
 	    return;
 	}
     }
@@ -299,7 +318,7 @@ private void test_cose_ed25519()
 private void test_cose_rejects()
 {
     mapping *bad;
-    string x, y;
+    string x, y, err, *want;
     int i;
 
     x = hex::decodeString(X_HEX);
@@ -311,10 +330,19 @@ private void test_cose_rejects()
 	([ 1 : 2, 3 : -7, -1 : 1, -2 : x[.. 30], -3 : y ]),  /* short x */
 	([ 1 : 2, 3 : -7, -1 : 1, -2 : x ])		/* missing y */
     });
+    want = ({
+	"cose: unsupported key type",
+	"cose: unsupported EC2 algorithm",
+	"cose: unsupported EC2 curve",
+	"cose: x is not a 32-byte coordinate",
+	"cose: y is not a 32-byte coordinate"
+    });
     for (i = 0; i < sizeof(bad); i++) {
-	if (!catch(cose::verifyKey(bad[i]))) {
-	    log_line("WebAuthn:test: FAIL: COSE accepted malformed key " +
-		     (string) i);
+	err = catch(cose::verifyKey(bad[i]));
+	if (err != want[i]) {
+	    log_line("WebAuthn:test: FAIL: COSE key " + (string) i +
+		     " raised \"" + (err ? err : "no error") + "\", not \"" +
+		     want[i] + "\"");
 	    return;
 	}
     }
